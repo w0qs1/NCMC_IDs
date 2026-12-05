@@ -8,3 +8,7 @@ id,name,operator_id,colour
 7,Green Line,0x020001,#009933
 8,Yellow Line,0x020001,#FFDF00
 9,Purple Line,0x020001,#8C2877
+10,Blue Line,0x041783,#4169E1
+11,Yellow Line,0x041783,#FFDF00
+12,Pink Line,0x041783,#FC8EAC
+13,Airport Line,0x041783,#FF8C00

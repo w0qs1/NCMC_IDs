@@ -5,3 +5,4 @@ id,name,mode,timezone
 0x020001,Bengaluru Metro,METRO,IST
 0x050000,BMTC Bengaluru,BUS,UTC
 0x041783,Delhi Metro,METRO,IST
+0x000000,DTC Delhi,BUS,IST

@@ -10,7 +10,7 @@ The source of truth is a SQLite database (`data/ncmc.db`). The three CSV files t
 
 ## Coverage
 
-Operators currently supported, and how many of their open stations have a decoded reader ID and name in the database (as of 5 November 2026):
+Operators currently supported, and how many of their open stations have a decoded reader ID and name in the database (as of 6 December 2026):
 
 | # | Operator | Stations covered | Coverage |
 |---|---|---|---|
@@ -19,8 +19,10 @@ Operators currently supported, and how many of their open stations have a decode
 | 3 | Bengaluru Metro | 7 / 83 | 8.43% |
 | 4 | MTC Chennai | - | - |
 | 5 | BMTC Bengaluru | - | - |
+| 6 | Delhi Metro | 4 / 271 | 1.48% |
+| 7 | DTC Delhi | - | - |
 
-Coverage counts open stations only (see [Only Open Stations and Lines](#only-open-stations-and-lines)). A station counts as covered when its reader ID is decoded and it has a name. Contributions that extend Bengaluru Metro, or add a new operator, are welcome.
+Coverage counts open stations only (see [Only Open Stations and Lines](#only-open-stations-and-lines)). A station counts as covered when its reader ID is decoded and it has a name. Contributions that extend an existing operator, or add a new operator, are welcome.
 
 ## Disclaimer
 

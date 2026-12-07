@@ -16,7 +16,7 @@ Operators currently supported, and how many of their open stations have a decode
 |---|---|---|---|
 | 1 | Chennai Metro | 51 / 51 | 100% |
 | 2 | Hyderabad Metro | 57 / 57 | 100% |
-| 3 | Bengaluru Metro | 7 / 83 | 8.43% |
+| 3 | Bengaluru Metro | 7 / 91 | 7.69% |
 | 4 | MTC Chennai | - | - |
 | 5 | BMTC Bengaluru | - | - |
 | 6 | Delhi Metro | 4 / 271 | 1.48% |

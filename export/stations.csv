@@ -126,3 +126,4 @@ reader_id,stop_name,operator_id,line_ids
 0x??????,Bus Ticket,0x000000,
 0x02C???,KSR Rlwy Station,0x020001,9
 0x0F0???,Banashankari,0x020001,7
+0x018???,M.G Road,0x020001,9

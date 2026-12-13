@@ -10,13 +10,13 @@ The source of truth is a SQLite database (`data/ncmc.db`). The three CSV files t
 
 ## Coverage
 
-Operators currently supported, and how many of their open stations have a decoded reader ID and name in the database (as of 8 December 2026):
+Operators currently supported, and how many of their open stations have a decoded reader ID and name in the database (as of 13 December 2026):
 
 | # | Operator | Stations covered | Coverage |
 |---|---|---|---|
 | 1 | Chennai Metro | 51 / 51 | 100% |
 | 2 | Hyderabad Metro | 57 / 57 | 100% |
-| 3 | Bengaluru Metro | 10 / 91 | 10.98% |
+| 3 | Bengaluru Metro | 11 / 91 | 12.09% |
 | 4 | MTC Chennai | - | - |
 | 5 | BMTC Bengaluru | - | - |
 | 6 | Delhi Metro | 4 / 271 | 1.48% |

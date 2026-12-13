@@ -124,3 +124,5 @@ reader_id,stop_name,operator_id,line_ids
 0x1133??,Yashobhoomi Dwarka Sector - 25,0x041783,13
 0x112D??,New Delhi,0x041783,11;13
 0x??????,Bus Ticket,0x000000,
+0x02C???,KSR Rlwy Station,0x020001,9
+0x0F0???,Banashankari,0x020001,7

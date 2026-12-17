@@ -12,3 +12,8 @@ id,name,operator_id,colour
 11,Yellow Line,0x041783,#FFDF00
 12,Pink Line,0x041783,#FC8EAC
 13,Airport Line,0x041783,#FF8C00
+14,Grey Line,0x041783,#808080
+15,Magenta Line,0x041783,#D4148E
+16,Violet Line,0x041783,#6F30A0
+17,Green Line,0x041783,#00A650
+18,Red Line,0x041783,#E31E25

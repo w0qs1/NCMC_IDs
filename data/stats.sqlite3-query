@@ -1,0 +1,39 @@
+-- database: ./ncmc.db
+
+-- Distinct Stop names
+SELECT operator_id, COUNT(DISTINCT stop_name) AS unique_stop_count
+FROM stations
+GROUP BY operator_id;
+
+-- All stop names
+SELECT operator_id, COUNT(stop_name) AS unique_stop_count
+FROM stations
+GROUP BY operator_id;
+
+-- Chennai Metro:
+SELECT DISTINCT stop_name
+FROM stations
+WHERE operator_id = "0B177D"
+GROUP BY stop_name
+ORDER BY stop_name ASC;
+
+-- Bengaluru Metro:
+SELECT DISTINCT stop_name
+FROM stations
+WHERE operator_id = "020001"
+GROUP BY stop_name
+ORDER BY stop_name ASC;
+
+-- Delhi Metro:
+SELECT DISTINCT stop_name
+FROM stations
+WHERE operator_id = "041783"
+GROUP BY stop_name
+ORDER BY stop_name ASC;
+
+-- Hyderabad Metro:
+SELECT DISTINCT stop_name
+FROM stations
+WHERE operator_id = "043630"
+GROUP BY stop_name
+ORDER BY stop_name ASC;

@@ -11,28 +11,28 @@ FROM stations
 GROUP BY operator_id;
 
 -- Chennai Metro:
-SELECT DISTINCT stop_name
+SELECT DISTINCT stop_name, reader_id
 FROM stations
 WHERE operator_id = "0B177D"
 GROUP BY stop_name
 ORDER BY stop_name ASC;
 
 -- Bengaluru Metro:
-SELECT DISTINCT stop_name
+SELECT DISTINCT stop_name, reader_id
 FROM stations
 WHERE operator_id = "020001"
 GROUP BY stop_name
 ORDER BY stop_name ASC;
 
 -- Delhi Metro:
-SELECT DISTINCT stop_name
+SELECT DISTINCT stop_name, reader_id
 FROM stations
 WHERE operator_id = "041783"
 GROUP BY stop_name
 ORDER BY stop_name ASC;
 
 -- Hyderabad Metro:
-SELECT DISTINCT stop_name
+SELECT DISTINCT stop_name, reader_id
 FROM stations
 WHERE operator_id = "043630"
 GROUP BY stop_name

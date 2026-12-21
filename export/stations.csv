@@ -142,7 +142,7 @@ reader_id,stop_name,operator_id,line_ids
 0x0D8???,Krishna Rajendra Market,0x020001,7
 0x0DC???,National College,0x020001,7
 0x0E8???,Jayanagar,0x020001,7
-0x0EC???,Rashtreeya Vidyalaya Road,0x020001,7
+0x0EC???,Rashtreeya Vidyalaya Road,0x020001,7;8
 0x0F4???,Jayaprakash Nagar,0x020001,7
 0x024???,Central College,0x020001,9
 0x020???,Vidhana Soudha,0x020001,9

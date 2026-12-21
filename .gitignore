@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 data/*.db-journal
 *.bak
+!test_card.json

@@ -153,6 +153,7 @@ reader_id,stop_name,operator_id,line_ids
 0x070???,Hoodi,0x020001,9
 0x078???,Kundalahalli,0x020001,9
 0x07C???,Nallurhalli,0x020001,9
+0x12C???,Central Silk Board,0x020001,8
 0x??????,Bus Ticket,0x050000,
 0x1062??,Sikanderpur,0x041783,11
 0x1043??,Anand Vihar ISBT,0x041783,10;12
@@ -173,4 +174,5 @@ reader_id,stop_name,operator_id,line_ids
 0x1092??,ITO,0x041783,16
 0x1016??,Kashmere Gate,0x041783,16;18;11
 0x106D??,Nehru Place,0x041783,16
+0x1017??,Chandni Chowk,0x041783,11
 0x??????,Bus Ticket,0x000000,

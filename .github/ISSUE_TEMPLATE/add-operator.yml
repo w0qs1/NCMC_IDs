@@ -60,11 +60,11 @@ body:
     id: fare_unit
     attributes:
       label: Fare units per rupee
-      description: Compare a known fare with the raw amount. Choose unknown if you have not verified it.
+      description: Keep 10 unless dividing the raw amount by 100 matches a known fare.
       options:
-        - Unknown
         - 10 (ten paise per unit, default)
-        - 100 (one paisa per unit)
+        - 100 (one paise per unit)
+      default: 0
   - type: dropdown
     id: evidence
     attributes:

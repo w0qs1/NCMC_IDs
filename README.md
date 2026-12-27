@@ -19,7 +19,7 @@ Operators currently supported, and how many of their open stations have a decode
 | 3 | Bengaluru Metro | 44 / 91 | 48.35% |
 | 4 | MTC Chennai | - | - |
 | 5 | BMTC Bengaluru | - | - |
-| 6 | Delhi Metro | 22 / 271 | 8.12% |
+| 6 | Delhi Metro | 23 / 271 | 8.49% |
 | 7 | DTC Delhi | - | - |
 
 Coverage counts open stations only (see [Only Open Stations and Lines](#only-open-stations-and-lines)). A station counts as covered when its reader ID is decoded and it has a name. Contributions that extend an existing operator, or add a new operator, are welcome.

@@ -12,6 +12,7 @@ Examples
   python scripts/ncmc_db.py add-station 0x0B177D - "Mannadi" -c "?"   # ID unknown
   python scripts/ncmc_db.py edit-station 12 --name "Alandur" --reader-id 0x004???
   python scripts/ncmc_db.py edit-operator hyderabad --mode METRO --timezone IST
+  python scripts/ncmc_db.py edit-operator "DTC Delhi" --fare-unit 100
   python scripts/ncmc_db.py find hyderabad 0x323149
   python scripts/ncmc_db.py check
 
@@ -23,7 +24,7 @@ Lines and colours (colour = RGB hex, with or without '#'; '-' clears it):
   python scripts/ncmc_db.py add-station 0x0B177D 0x001??? "Airport" -l Blue
   python scripts/ncmc_db.py add-station 0x0B177D 0x002??? "Alandur" -l Blue -l Green
   python scripts/ncmc_db.py edit-station 12 -l Green --remove-line Blue
-  python scripts/ncmc_db.py migrate                     # upgrade a v2/v3 database
+  python scripts/ncmc_db.py migrate                     # upgrade a v2/v3/v4 database
 
 An OPERATOR argument is the 6-digit operator ID (0x0B177D), or part of the
 operator's name (case-insensitive).  '?' in a reader ID matches any digit.
@@ -42,7 +43,8 @@ import sys
 from pathlib import Path
 
 from ncmc_common import (
-    ACQUIRER_NIBBLES, DEFAULT_DB, DEFAULT_TIMEZONE, MODES, OPERATOR_ID_NIBBLES,
+    ACQUIRER_NIBBLES, DEFAULT_DB, DEFAULT_FARE_UNIT, DEFAULT_TIMEZONE, FARE_UNITS,
+    MODES, OPERATOR_ID_NIBBLES,
     OPERATOR_NIBBLES, READER_NIBBLES, TIMEZONES, add_line, add_operator, add_station, connect, find_line,
     find_overlaps, fmt_colour, fmt_hex, format_lines, get_line, get_operator,
     init_schema, join_operator_id, link_station_line, lookup_station, migrate,
@@ -172,14 +174,14 @@ def read_csv_rows(path: Path):
 
 
 def import_csv(conn, directory: Path) -> dict:
-    """Load operators.csv (id,name,mode[,timezone]), the optional lines.csv
+    """Load operators.csv (id,name,mode[,timezone, fare_unit]), the optional lines.csv
     (id,name,operator_id,colour) and stations.csv
     (reader_id,stop_name,operator_id[,line_ids]) from ``directory``.
 
     Line ids in lines.csv are decimal and are kept as given; stations.csv
     refers to them in ``line_ids``, separated by ';' (e.g. "1;3").
     An operators.csv without a ``timezone`` column (or with an empty cell)
-    gets the default time zone, IST.
+    gets the default time zone, IST. A missing or blank fare_unit defaults to 10.
     """
     operators_csv = directory / "operators.csv"
     lines_csv = directory / "lines.csv"
@@ -198,7 +200,8 @@ def import_csv(conn, directory: Path) -> dict:
             continue
         try:
             add_operator(conn, operator_id, row.get("name", ""), row.get("mode", ""),
-                         row.get("timezone") or DEFAULT_TIMEZONE)
+                         row.get("timezone") or DEFAULT_TIMEZONE,
+                         int(row.get("fare_unit") or DEFAULT_FARE_UNIT))
         except (sqlite3.IntegrityError, ValueError) as error:
             warn(f"operators.csv line {line}: {fmt_hex(operator_id)} not imported ({error})")
             continue
@@ -290,8 +293,7 @@ def cmd_import_csv(args):
 def cmd_migrate(args):
     conn = connect(args.db, check_version=False)
     if migrate(conn):
-        print(f"Upgraded {args.db} to the current schema version "
-              "(operators.timezone added; existing operators set to IST).")
+        print(f"Upgraded {args.db} to the current schema with operators.fare_unit.")
     else:
         print(f"{args.db} is already up to date.")
 
@@ -303,10 +305,10 @@ def cmd_operators(args):
         "(SELECT COUNT(*) FROM lines l WHERE l.operator_id = o.id) AS nl "
         "FROM operators o ORDER BY o.rowid"
     ).fetchall()
-    print(f"{'ID':<10}{'Mode':<17}{'TZ':<5}{'Stations':>8}{'Lines':>7}  Name")
+    print(f"{'ID':<10}{'Mode':<17}{'TZ':<5}{'Units/INR':>9}{'Stations':>10}{'Lines':>7}  Name")
     for r in rows:
         print(f"0x{r['id']:<8}{r['mode']:<17}{r['timezone']:<5}"
-              f"{r['n']:>8}{r['nl']:>7}  {r['name']}")
+              f"{r['fare_unit']:>9}{r['n']:>10}{r['nl']:>7}  {r['name']}")
 
 
 def cmd_stations(args):
@@ -314,7 +316,7 @@ def cmd_stations(args):
     ops = ([resolve_operator(conn, args.operator)] if args.operator
            else conn.execute("SELECT * FROM operators ORDER BY rowid").fetchall())
     for op in ops:
-        print(f"\n{op['name']}  ({fmt_hex(op['id'])}, {op['mode']}, {op['timezone']})")
+        print(f"\n{op['name']}  ({fmt_hex(op['id'])}, {op['mode']}, {op['timezone']}, {op['fare_unit']} units/INR)")
         rows = conn.execute(
             "SELECT * FROM stations WHERE operator_id = ? ORDER BY id", (op["id"],)
         ).fetchall()
@@ -333,7 +335,7 @@ def cmd_lines(args):
     ops = ([resolve_operator(conn, args.operator)] if args.operator
            else conn.execute("SELECT * FROM operators ORDER BY rowid").fetchall())
     for op in ops:
-        print(f"\n{op['name']}  ({fmt_hex(op['id'])}, {op['mode']}, {op['timezone']})")
+        print(f"\n{op['name']}  ({fmt_hex(op['id'])}, {op['mode']}, {op['timezone']}, {op['fare_unit']} units/INR)")
         rows = conn.execute(
             "SELECT l.*, (SELECT COUNT(*) FROM station_lines sl WHERE sl.line_id = l.id) AS n "
             "FROM lines l WHERE l.operator_id = ? ORDER BY l.id", (op["id"],)
@@ -399,13 +401,13 @@ def cmd_add_operator(args):
                          "operator (2 bytes), e.g. 0x0B177D.")
     try:
         with conn:
-            add_operator(conn, operator_id, args.name, args.mode, args.timezone)
+            add_operator(conn, operator_id, args.name, args.mode, args.timezone, args.fare_unit)
     except sqlite3.IntegrityError:
         raise SystemExit(f"Operator {fmt_hex(operator_id)} already exists.")
     except ValueError as error:
         raise SystemExit(str(error))
     print(f"Added {args.name} ({fmt_hex(operator_id)}, {normalize_mode(args.mode)}, "
-          f"{normalize_timezone(args.timezone)})")
+          f"{normalize_timezone(args.timezone)}, {args.fare_unit} units/INR)")
 
 
 def cmd_edit_operator(args):
@@ -415,12 +417,13 @@ def cmd_edit_operator(args):
     mode = op["mode"] if args.mode is None else parse_mode_arg(args.mode)
     timezone = (op["timezone"] if args.timezone is None
                 else parse_timezone_arg(args.timezone))
+    fare_unit = op["fare_unit"] if args.fare_unit is None else args.fare_unit
     if not name:
         raise SystemExit("Operator name must not be empty.")
     with conn:
-        conn.execute("UPDATE operators SET name = ?, mode = ?, timezone = ? WHERE id = ?",
-                     (name, mode, timezone, op["id"]))
-    print(f"Updated {fmt_hex(op['id'])}: {name} ({mode}, {timezone})")
+        conn.execute("UPDATE operators SET name = ?, mode = ?, timezone = ?, fare_unit = ? WHERE id = ?",
+                     (name, mode, timezone, fare_unit, op["id"]))
+    print(f"Updated {fmt_hex(op['id'])}: {name} ({mode}, {timezone}, {fare_unit} units/INR)")
 
 
 def cmd_add_station(args):
@@ -561,7 +564,7 @@ def build_parser():
     p.add_argument("directory")
     p.set_defaults(func=cmd_import_csv)
 
-    p = sub.add_parser("migrate", help="upgrade a version-2/3 database (adds lines and operators.timezone)")
+    p = sub.add_parser("migrate", help="upgrade a version 2, 3 or 4 database to the current schema")
     p.set_defaults(func=cmd_migrate)
 
     p = sub.add_parser("operators", help="list operators")
@@ -597,13 +600,16 @@ def build_parser():
     p.add_argument("mode", help=f"one of: {modes}")
     p.add_argument("timezone", nargs="?", default=DEFAULT_TIMEZONE,
                    help=f"one of: {timezones} (default: {DEFAULT_TIMEZONE})")
+    p.add_argument("--fare-unit", type=int, choices=FARE_UNITS, default=DEFAULT_FARE_UNIT,
+                   help=f"raw units per rupee (default {DEFAULT_FARE_UNIT})")
     p.set_defaults(func=cmd_add_operator)
 
-    p = sub.add_parser("edit-operator", help="change an operator's name, mode or timezone")
+    p = sub.add_parser("edit-operator", help="change an operator's name, mode, timezone or fare unit")
     p.add_argument("operator", help="0x0B177D or part of the name")
     p.add_argument("--name")
     p.add_argument("--mode", help=f"one of: {modes}")
     p.add_argument("--timezone", help=f"one of: {timezones}")
+    p.add_argument("--fare-unit", type=int, choices=FARE_UNITS, help="raw units per rupee")
     p.set_defaults(func=cmd_edit_operator)
 
     p = sub.add_parser("add-station", help="add a station / reader-ID pattern")

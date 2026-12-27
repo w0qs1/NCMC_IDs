@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Upgrade an NCMC database to schema version 4.
+"""Upgrade an NCMC database to schema version 5.
 
-  version 2 -> 4   adds `lines`, `station_lines`, the same-operator trigger,
-                   the `v_lines` view and a `lines` column in `v_stations`,
-                   then adds `operators.timezone`
-  version 3 -> 4   adds `operators.timezone` only
+  version 2 adds lines, station_lines and the corresponding views and trigger.
+  versions 2 and 3 also gain operators.timezone (default IST).
+  versions 2, 3 and 4 gain operators.fare_unit (units per rupee).
 
-Every existing operator gets the time zone IST (change it afterwards with
-  python scripts/ncmc_db.py edit-operator OPERATOR --timezone UTC).
-Existing operators and stations are otherwise not touched.
+Existing time zones are preserved. DTC Delhi uses 100 units per rupee.
+Other operators default to 10.
 
 Stand-alone: needs only the Python standard library.
 
@@ -31,8 +29,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
-TO_VERSION = 4
-FROM_VERSIONS = (2, 3)
+TO_VERSION = 5
+FROM_VERSIONS = (2, 3, 4)
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "data" / "ncmc.db"
 
 # v2 -> v3.  Keep identical to the lines section of data/schema.sql.
@@ -112,6 +110,14 @@ ALTER TABLE operators ADD COLUMN timezone TEXT NOT NULL DEFAULT 'IST'
 """
 
 
+# Keep identical to FARE_UNIT_SCHEMA in ncmc_common.py.
+MIGRATION_V5_SQL = """
+ALTER TABLE operators ADD COLUMN fare_unit INTEGER NOT NULL DEFAULT 10
+    CHECK (fare_unit IN (10, 100));
+UPDATE operators SET fare_unit = 100 WHERE id = '000000';
+"""
+
+
 def counts(conn) -> tuple[int, int]:
     return (conn.execute("SELECT COUNT(*) FROM operators").fetchone()[0],
             conn.execute("SELECT COUNT(*) FROM stations").fetchone()[0])
@@ -154,8 +160,8 @@ def main(argv=None) -> int:
                   file=sys.stderr)
             return 1
         operator_columns = {r[1] for r in conn.execute("PRAGMA table_info(operators)")}
-        if "timezone" in operator_columns:
-            print(f"operators.timezone already exists but the version is {version}; "
+        if ("timezone" in operator_columns) != (version >= 4) or "fare_unit" in operator_columns:
+            print(f"Operator columns do not match version {version}; "
                   "refusing to guess.  Inspect the database by hand.", file=sys.stderr)
             return 1
         problems = conn.execute("PRAGMA integrity_check").fetchone()[0]
@@ -181,20 +187,23 @@ def main(argv=None) -> int:
         script = "BEGIN;"
         if version == 2:
             script += MIGRATION_V3_SQL
-        script += MIGRATION_V4_SQL + f"PRAGMA user_version = {TO_VERSION};COMMIT;"
+        if version < 4:
+            script += MIGRATION_V4_SQL
+        script += MIGRATION_V5_SQL + f"PRAGMA user_version = {TO_VERSION};"
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(script)
 
         after = counts(conn)
         if after != before or conn.execute("PRAGMA foreign_key_check").fetchall():
-            print("Verification failed - restore the backup.", file=sys.stderr)
+            conn.rollback()
+            print("Verification failed. Migration rolled back.", file=sys.stderr)
             return 1
-        added = "lines, station_lines and operators.timezone" if version == 2 \
-            else "operators.timezone"
-        print(f"Upgraded to version {TO_VERSION}: {added} added; "
-              f"{after[0]} operator(s) and {after[1]} station row(s) unchanged.")
-        print("All existing operators were set to IST. Fix any that differ with:\n"
-              "  python scripts/ncmc_db.py edit-operator OPERATOR --timezone UTC")
+        conn.commit()
+        print(f"Upgraded to version {TO_VERSION} with operators.fare_unit. "
+              f"Preserved {after[0]} operator(s) and {after[1]} station row(s).")
+        if version < 4:
+            print("Set any UTC time zones with "
+                  "python scripts/ncmc_db.py edit-operator OPERATOR --timezone UTC")
         return 0
     except sqlite3.Error as error:
         try:

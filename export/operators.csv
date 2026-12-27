@@ -1,8 +1,8 @@
-id,name,mode,timezone
-0x0B177D,Chennai Metro,METRO,IST
-0x043630,Hyderabad Metro,METRO,IST
-0x010001,MTC Chennai,BUS,UTC
-0x020001,Bengaluru Metro,METRO,IST
-0x050000,BMTC Bengaluru,BUS,UTC
-0x041783,Delhi Metro,METRO,IST
-0x000000,DTC Delhi,BUS,IST
+id,name,mode,timezone,fare_unit
+0x0B177D,Chennai Metro,METRO,IST,10
+0x043630,Hyderabad Metro,METRO,IST,10
+0x010001,MTC Chennai,BUS,UTC,10
+0x020001,Bengaluru Metro,METRO,IST,10
+0x050000,BMTC Bengaluru,BUS,UTC,10
+0x041783,Delhi Metro,METRO,IST,10
+0x000000,DTC Delhi,BUS,IST,100

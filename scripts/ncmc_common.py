@@ -21,7 +21,7 @@ DATA_DIR = ROOT / "data"
 DEFAULT_DB = DATA_DIR / "ncmc.db"
 SCHEMA_FILE = DATA_DIR / "schema.sql"
 DEFAULT_EXPORT_DIR = ROOT / "export"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 COLOUR_NIBBLES = 6                                     # RGB, 3 bytes: RRGGBB
 
 ACQUIRER_NIBBLES = 2                                   # 1 byte  (JSON: acquirerId)
@@ -34,13 +34,16 @@ DEFAULT_WILDCARD_NIBBLES = 3                           # 0x323149 -> 0x323???
 # Operator modes (must match the CHECK constraint in data/schema.sql).
 MODES = (
     "BUS", "TRAIN", "TRAM", "METRO", "FERRY", "TICKET_MACHINE",
-    "VENDING_MACHINE", "POS", "OTHER", "TROLLEYBUS", "TOLL_ROAD",
-    "MONORAIL", "CABLECAR", "PARKING",
+    "POS", "OTHER", "TOLL_ROAD", "MONORAIL", "CABLECAR", "PARKING", "HSR",
 )
 
 # Operator time zones (must match the CHECK constraint in data/schema.sql).
 TIMEZONES = ("IST", "UTC")
 DEFAULT_TIMEZONE = "IST"      # used when a CSV / caller does not give one
+
+# Number of raw fare units per rupee. Keep in sync with operators.fare_unit.
+FARE_UNITS = (10, 100)
+DEFAULT_FARE_UNIT = 10
 
 
 # ---------------------------------------------------------------------------
@@ -247,7 +250,7 @@ def connect(path=DEFAULT_DB, must_exist: bool = True,
         if version != SCHEMA_VERSION:
             conn.close()
             hint = ("Upgrade it in place with:  python scripts/ncmc_db.py migrate"
-                    if version in (2, SCHEMA_VERSION - 1) else
+                    if version in (2, 3, 4) else
                     "Rebuild it with 'init' + 'import-csv'.")
             raise SystemExit(
                 f"{path} uses schema version {version}, but these scripts need "
@@ -340,21 +343,28 @@ ALTER TABLE operators ADD COLUMN timezone TEXT NOT NULL DEFAULT '{DEFAULT_TIMEZO
 """
 
 
-def migrate(conn: sqlite3.Connection) -> bool:
-    """Upgrade a version-2 or version-3 database to the current schema.
+# v4 -> v5. Seed the known exception once, then keep it editable like any operator.
+# Keep identical to MIGRATION_V5_SQL in migrate_db.py.
+FARE_UNIT_SCHEMA = """
+ALTER TABLE operators ADD COLUMN fare_unit INTEGER NOT NULL DEFAULT 10
+    CHECK (fare_unit IN (10, 100));
+UPDATE operators SET fare_unit = 100 WHERE id = '000000';
+"""
 
-    Returns False if it was already current.  Existing data is untouched
-    (existing operators get the default time zone, IST).
-    """
+
+def migrate(conn: sqlite3.Connection) -> bool:
+    """Upgrade versions 2 through 4, preserving any existing time zones."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version == SCHEMA_VERSION:
         return False
-    if version not in (2, 3):
+    if version not in (2, 3, 4):
         raise SystemExit(f"Cannot migrate from schema version {version}.")
     script = "BEGIN;"
     if version == 2:
         script += LINES_SCHEMA
-    script += TIMEZONE_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+    if version < 4:
+        script += TIMEZONE_SCHEMA
+    script += FARE_UNIT_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
     conn.executescript(script)
     return True
 
@@ -364,8 +374,8 @@ def get_operator(conn, operator_id: str) -> Optional[sqlite3.Row]:
 
 
 def add_operator(conn, operator_id: str, name: str, mode: str,
-                 timezone: str = DEFAULT_TIMEZONE) -> None:
-    """Insert an operator.  Raises ValueError for a bad name, mode or time zone."""
+                 timezone: str = DEFAULT_TIMEZONE, fare_unit: int = DEFAULT_FARE_UNIT) -> None:
+    """Insert an operator. Invalid operator attributes raise ValueError."""
     clean_mode = normalize_mode(mode)
     if clean_mode is None:
         raise ValueError(f"Invalid mode {mode!r}. Choose one of: {', '.join(MODES)}")
@@ -373,11 +383,13 @@ def add_operator(conn, operator_id: str, name: str, mode: str,
     if clean_tz is None:
         raise ValueError(
             f"Invalid timezone {timezone!r}. Choose one of: {', '.join(TIMEZONES)}")
+    if fare_unit not in FARE_UNITS:
+        raise ValueError(f"Invalid fare unit {fare_unit!r}. Choose 10 or 100 units per rupee.")
     if not name or not name.strip():
         raise ValueError("Operator name must not be empty")
     conn.execute(
-        "INSERT INTO operators (id, name, mode, timezone) VALUES (?, ?, ?, ?)",
-        (operator_id, name.strip(), clean_mode, clean_tz),
+        "INSERT INTO operators (id, name, mode, timezone, fare_unit) VALUES (?, ?, ?, ?, ?)",
+        (operator_id, name.strip(), clean_mode, clean_tz, fare_unit),
     )
 
 

@@ -57,6 +57,15 @@ body:
     validations:
       required: true
   - type: dropdown
+    id: fare_unit
+    attributes:
+      label: Fare units per rupee
+      description: Keep 10 unless dividing the raw amount by 100 matches a known fare.
+      options:
+        - 10 (ten paise per unit, default)
+        - 100 (one paise per unit)
+      default: 0
+  - type: dropdown
     id: evidence
     attributes:
       label: How was the operator ID obtained?

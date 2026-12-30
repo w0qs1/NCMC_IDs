@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import export_csv                                  # noqa: E402
+import migrate_db                                  # noqa: E402
 import ncmc_common                                 # noqa: E402
 import ncmc_db                                     # noqa: E402
 import ncmc_lookup                                 # noqa: E402
@@ -99,27 +100,72 @@ class ModeTests(unittest.TestCase):
     def test_the_thirteen_modes_in_order(self):
         self.assertEqual(MODES, (
             "BUS", "TRAIN", "TRAM", "METRO", "FERRY", "TICKET_MACHINE",
-            "VENDING_MACHINE", "POS", "OTHER", "TROLLEYBUS", "TOLL_ROAD",
-            "MONORAIL", "CABLECAR", "PARKING"))
+            "POS", "OTHER", "TOLL_ROAD", "MONORAIL", "CABLECAR", "PARKING", "HSR"))
 
     def test_normalize_mode(self):
         self.assertEqual(normalize_mode("metro"), "METRO")
         self.assertEqual(normalize_mode(" Ticket machine "), "TICKET_MACHINE")
         self.assertEqual(normalize_mode("toll-road"), "TOLL_ROAD")
         self.assertEqual(normalize_mode("1"), "BUS")
-        self.assertEqual(normalize_mode("13"), "CABLECAR")
+        self.assertEqual(normalize_mode("13"), "HSR")
         for bad in ("", "0", "14", "boat", None):
             self.assertIsNone(normalize_mode(bad), bad)
 
     def test_schema_check_constraint_matches_python_list(self):
         conn = fresh_db()
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'operators'").fetchone()[0]
-        self.assertEqual(set(re.findall(r"'([A-Z_]+)'", sql)), set(MODES))
+        modes = re.search(r"mode IN \(([^)]+)\)", sql).group(1)
+        self.assertEqual(set(re.findall(r"'([A-Z_]+)'", modes)), set(MODES))
 
     def test_schema_version_matches(self):
         conn = fresh_db()
         self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],
                          ncmc_common.SCHEMA_VERSION)
+
+
+class FareUnitTests(unittest.TestCase):
+    def test_default_and_constraints(self):
+        db = fresh_db()
+        db.execute("INSERT INTO operators (id, name, mode, timezone) VALUES ('123456', 'Test', 'BUS', 'IST')")
+        self.assertEqual(ncmc_common.get_operator(db, "123456")["fare_unit"], 10)
+        for bad in (0, -10, 1, 1000, None):
+            with self.assertRaises(ValueError):
+                add_operator(db, "101010", "Bad", "BUS", fare_unit=bad)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE operators SET fare_unit = ?", (bad,))
+
+    def test_upgrade_both_tools_preserves_existing_timezones(self):
+        for version in (2, 3, 4):
+            for standalone in (False, True):
+                with self.subTest(version=version, standalone=standalone), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp, "old.db")
+                    db = sqlite3.connect(path)
+                    db.executescript("""
+                        CREATE TABLE operators (id TEXT PRIMARY KEY, name TEXT, mode TEXT);
+                        CREATE TABLE stations (id INTEGER PRIMARY KEY, operator_id TEXT, reader_id TEXT,
+                                               stop_name TEXT, comments TEXT);
+                        INSERT INTO operators VALUES ('000000', 'DTC Delhi', 'BUS'), ('010001', 'MTC Chennai', 'BUS');
+                        INSERT INTO stations VALUES (1, '000000', '??????', 'Bus Ticket', '');
+                    """)
+                    if version >= 3:
+                        db.executescript(ncmc_common.LINES_SCHEMA)
+                    if version >= 4:
+                        db.executescript(ncmc_common.TIMEZONE_SCHEMA)
+                        db.execute("UPDATE operators SET timezone = 'UTC' WHERE id = '010001'")
+                    db.execute(f"PRAGMA user_version = {version}")
+                    db.commit()
+                    db.close()
+                    if standalone:
+                        self.assertEqual(quiet(migrate_db.main, [str(path)])[0], 0)
+                        self.assertTrue(Path(f"{path}.v{version}.bak").is_file())
+                    else:
+                        quiet(ncmc_db.main, ["--db", str(path), "migrate"])
+                    with contextlib.closing(connect(path)) as db:
+                        self.assertFalse(ncmc_common.migrate(db))
+                        rows = db.execute("SELECT id, timezone, fare_unit FROM operators ORDER BY id")
+                        self.assertEqual(list(map(tuple, rows)), [
+                            ("000000", "IST", 100), ("010001", "UTC" if version == 4 else "IST", 10)])
+                        self.assertEqual(db.execute("SELECT stop_name FROM v_stations").fetchone()[0], "Bus Ticket")
 
 
 class TimeTests(unittest.TestCase):
@@ -160,7 +206,7 @@ class SchemaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             add_operator(self.conn, "010001", "MTC", "BOAT")
         with self.assertRaises(sqlite3.IntegrityError):
-            self.conn.execute("INSERT INTO operators VALUES ('010001', 'MTC', 'BOAT')")
+            self.conn.execute("INSERT INTO operators (id, name, mode, timezone) VALUES ('010001', 'MTC', 'BOAT', 'IST')")
         for i, mode in enumerate(MODES):                             # every mode is accepted
             add_operator(self.conn, f"{i + 1:02X}0001", f"Op {mode}", mode.lower())
         self.assertEqual(self.conn.execute("SELECT COUNT(DISTINCT mode) FROM operators").fetchone()[0],
@@ -170,7 +216,7 @@ class SchemaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             add_operator(self.conn, "010001", "   ", "BUS")
         with self.assertRaises(sqlite3.IntegrityError):
-            self.conn.execute("INSERT INTO operators VALUES ('010001', '  ', 'BUS')")
+            self.conn.execute("INSERT INTO operators (id, name, mode, timezone) VALUES ('010001', '  ', 'BUS', 'IST')")
 
     def test_duplicate_pattern_rejected_but_duplicate_name_allowed(self):
         add_station(self.conn, "043630", "111???", "Ameerpet")
@@ -217,21 +263,20 @@ class LookupTests(unittest.TestCase):
 
 
 class CsvTests(unittest.TestCase):
-    # Exactly the format requested.
-    OPERATORS = ("id,name,mode\n"
-                 "0x0B177D,Chennai Metro,METRO\n"
-                 "0x043630,Hyderabad Metro,METRO\n"
-                 "0x020001,Bengaluru Metro,METRO\n"
-                 "0x010001,MTC Chennai,BUS\n")
-    STATIONS = ("reader_id,stop_name,operator_id\n"
-                "0x001140,Airport,0x0B177D\n"
-                "0x002140,Meenambakkam,0x0B177D\n"
-                "0x003140,OTA - Nanganallur Road,0x0B177D\n"
-                "0x126???,Victoria Memorial,0x043630\n"
-                "0x127???,L B Nagar,0x043630\n"
-                "0x201???,JBS Parade Ground,0x043630\n"
-                "0x202???,Secunderabad West,0x043630\n"
-                "0x203???,Gandhi Hospital,0x043630\n")
+    OPERATORS = ("id,name,mode,timezone,fare_unit\n"
+                 "0x0B177D,Chennai Metro,METRO,IST,10\n"
+                 "0x043630,Hyderabad Metro,METRO,IST,10\n"
+                 "0x010001,MTC Chennai,BUS,UTC,10\n"
+                 "0x000000,DTC Delhi,BUS,IST,100\n")
+    STATIONS = ("reader_id,stop_name,operator_id,line_ids\n"
+                "0x001140,Airport,0x0B177D,\n"
+                "0x002140,Meenambakkam,0x0B177D,\n"
+                "0x003140,OTA - Nanganallur Road,0x0B177D,\n"
+                "0x126???,Victoria Memorial,0x043630,\n"
+                "0x127???,L B Nagar,0x043630,\n"
+                "0x201???,JBS Parade Ground,0x043630,\n"
+                "0x202???,Secunderabad West,0x043630,\n"
+                "0x203???,Gandhi Hospital,0x043630,\n")
 
     def write(self, directory, operators=None, stations=None):
         Path(directory, "operators.csv").write_text(operators or self.OPERATORS, encoding="utf-8")
@@ -246,19 +291,19 @@ class CsvTests(unittest.TestCase):
             stats, _ = quiet(ncmc_db.import_csv, conn, src)
             self.assertEqual((stats["operators"], stats["stations"], stats["warnings"]), (4, 8, []))
             result = export_csv.export(conn, out)
-            self.assertEqual(sorted(p.name for p in out.iterdir()), ["operators.csv", "stations.csv"])
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["lines.csv", "operators.csv", "stations.csv"])
             self.assertEqual((out / "operators.csv").read_text(), self.OPERATORS)
             self.assertEqual((out / "stations.csv").read_text(), self.STATIONS)
             self.assertEqual((result["skipped_undecoded"], result["skipped_unnamed"]), (0, 0))
 
-    def test_only_two_files_are_written(self):
+    def test_all_three_files_are_written(self):
         conn = fresh_db()
         add_operator(conn, "0B177D", "Chennai Metro", "METRO")
         add_station(conn, "0B177D", "001140", "Airport")
         with tempfile.TemporaryDirectory() as tmp:
             export_csv.export(conn, Path(tmp))
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()),
-                             ["operators.csv", "stations.csv"])
+                             ["lines.csv", "operators.csv", "stations.csv"])
 
     def test_unusable_rows_and_comments_are_not_exported(self):
         conn = fresh_db()
@@ -269,7 +314,7 @@ class CsvTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = export_csv.export(conn, Path(tmp))
             text = Path(tmp, "stations.csv").read_text()
-        self.assertEqual(text, "reader_id,stop_name,operator_id\n0x001140,Airport,0x0B177D\n")
+        self.assertEqual(text, "reader_id,stop_name,operator_id,line_ids\n0x001140,Airport,0x0B177D,\n")
         self.assertNotIn("secret", text)
         self.assertEqual((result["stations"], result["skipped_undecoded"], result["skipped_unnamed"]),
                          (1, 1, 1))
@@ -306,6 +351,18 @@ class CsvTests(unittest.TestCase):
         self.assertEqual(row["reader_id"], "123???")
         self.assertEqual(conn.execute("SELECT mode FROM operators").fetchone()[0], "METRO")
 
+        self.assertEqual(ncmc_common.get_operator(conn, "0B177D")["fare_unit"], 10)
+
+    def test_fare_unit_blank_defaults_invalid_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write(tmp, "id,name,mode,timezone,fare_unit\n0B177D,A,METRO,IST,\n"
+                            "010001,B,BUS,UTC,0\n020001,C,BUS,UTC,invalid\n",
+                       "reader_id,stop_name,operator_id\n")
+            conn = fresh_db()
+            stats = ncmc_db.import_csv(conn, Path(tmp))
+        self.assertEqual(ncmc_common.get_operator(conn, "0B177D")["fare_unit"], 10)
+        self.assertEqual((stats["operators"], len(stats["warnings"])), (1, 2))
+
     def test_bad_rows_are_reported_not_fatal(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.write(
@@ -334,6 +391,17 @@ class CliTests(unittest.TestCase):
 
     def run_cli(self, *args):
         return quiet(ncmc_db.main, ["--db", self.db, *args])
+
+    def test_fare_unit_changes_independently_of_timezone(self):
+        self.run_cli("add-operator", "010001", "Sample", "BUS", "UTC", "--fare-unit", "100")
+        self.run_cli("edit-operator", "Sample", "--name", "Renamed")
+        with contextlib.closing(connect(self.db)) as db:
+            self.assertEqual(ncmc_common.get_operator(db, "010001")["fare_unit"], 100)
+            self.run_cli("edit-operator", "Renamed", "--fare-unit", "10")
+            row = ncmc_common.get_operator(db, "010001")
+            self.assertEqual((row["timezone"], row["fare_unit"]), ("UTC", 10))
+        with self.assertRaises(SystemExit):
+            self.run_cli("edit-operator", "Renamed", "--fare-unit", "0")
 
     def test_full_workflow(self):
         self.run_cli("add-operator", "0x0B177D", "Chennai Metro", "metro")
@@ -469,15 +537,16 @@ class WorkflowTests(unittest.TestCase):
 
     def test_new_operator_prompts_for_mode_then_masked_stations_once_per_station(self):
         prompter = Scripted(
-            "Raidurg", "", "",                        # name, accept 323???, no comment
+            "Raidurg", "", "", "",                        # name, mask, no lines or comment
             "Test Metro", "banana", "tram",           # new operator; invalid mode, then a valid one
-            "Central Test", "0x123???", "? guess",    # station, own pattern, comment
+            "UTC", "0", "100",                        # retry an invalid fare unit
+            "Central Test", "0x123???", "", "? guess",    # station, own pattern, comment
             "y")                                      # save
         report, out = self.run_flow(True, prompter)
         self.assertEqual(prompter.answers, [])        # nothing left over -> 323FFF not re-asked
         op = self.conn.execute("SELECT * FROM operators WHERE id = '050042'").fetchone()
         self.assertEqual((op["name"], op["mode"]), ("Test Metro", "TRAM"))
-        self.assertEqual(report.new_operators, [("050042", "Test Metro", "TRAM")])
+        self.assertEqual(report.new_operators, [("050042", "Test Metro", "TRAM", "UTC", 100)])
         rows = {r["reader_id"]: r for r in self.conn.execute("SELECT * FROM stations")}
         self.assertEqual(rows["323???"]["stop_name"], "Raidurg")
         self.assertEqual(rows["123???"]["comments"], "? guess")
@@ -488,11 +557,11 @@ class WorkflowTests(unittest.TestCase):
     def test_mode_menu_lists_all_modes_and_accepts_numbers(self):
         prompter = Scripted("13")
         mode, out = quiet(ncmc_lookup.ask_mode, prompter)
-        self.assertEqual(mode, "CABLECAR")
+        self.assertEqual(mode, "HSR")
         for name in MODES:
             self.assertIn(name, out)
         self.assertIn(" 1. BUS", out)
-        self.assertIn("13. CABLECAR", out)
+        self.assertIn("13. HSR", out)
 
     def test_mode_is_required_no_silent_default(self):
         prompter = Scripted("", "", "metro")           # two empty answers are refused
@@ -508,7 +577,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.count("operators"), 1)
 
     def test_declining_save_rolls_back_the_operator_too(self):
-        prompter = Scripted("Raidurg", "", "", "Test Metro", "5", "Central", "", "", "n")
+        prompter = Scripted("Raidurg", "", "", "", "Test Metro", "5", "IST", "", "Central", "", "", "", "n")
         report, out = self.run_flow(True, prompter)
         self.assertTrue(report.changed)
         self.assertIn("Discarded", out)
@@ -523,13 +592,13 @@ class WorkflowTests(unittest.TestCase):
                          ["name skipped", "name skipped", "operator skipped"])
 
     def test_pattern_must_match_observed_reader(self):
-        prompter = Scripted("Raidurg", "0x324???", "0x323???", "", "", "y")
+        prompter = Scripted("Raidurg", "0x324???", "0x323???", "", "", "", "y")
         _, out = self.run_flow(True, prompter)
         self.assertIn("does not match the observed 0x323149", out)
         self.assertEqual(lookup_station(self.conn, "043630", "323149")["reader_id"], "323???")
 
     def test_x_wildcards_typed_by_the_user_are_stored_as_question_marks(self):
-        prompter = Scripted("Raidurg", "0x323XXX", "", "", "y")
+        prompter = Scripted("Raidurg", "0x323XXX", "", "", "", "y")
         self.run_flow(True, prompter)
         self.assertEqual(lookup_station(self.conn, "043630", "323149")["reader_id"], "323???")
 
@@ -538,31 +607,31 @@ class WorkflowTests(unittest.TestCase):
         self.conn.commit()
         dump = ncmc_lookup.sanitize({"effectiveDate": "260101", "transactions": [
             dict(acquirerId=4, operatorId=0x3630, terminalId=0x0608D6, minutesElapsed=1)]})
-        prompter = Scripted("Baiyappanahalli", "", "y")           # name, accept 060???, save
+        prompter = Scripted("Baiyappanahalli", "", "", "y")           # name, accept 060???, save
         quiet(ncmc_lookup.run, self.conn, dump, True, prompter)
         row = lookup_station(self.conn, "043630", "0608FF")
         self.assertEqual((row["stop_name"], row["reader_id"]), ("Baiyappanahalli", "060???"))
 
     def test_second_run_finds_everything(self):
-        prompter = Scripted("Raidurg", "", "", "Test Metro", "metro", "Central Test", "", "", "y")
+        prompter = Scripted("Raidurg", "", "", "", "Test Metro", "metro", "IST", "", "Central Test", "", "", "", "y")
         self.run_flow(True, prompter)
         report, _ = self.run_flow(False)
         self.assertEqual(report.unresolved, [])
 
-    def test_saved_data_exports_in_the_two_file_format(self):
-        prompter = Scripted("Raidurg", "", "", "Test Metro", "bus", "Central Test", "", "", "y")
+    def test_saved_data_exports_with_fare_units(self):
+        prompter = Scripted("Raidurg", "", "", "", "Test Metro", "bus", "UTC", "100", "Central Test", "", "", "", "y")
         self.run_flow(True, prompter)
         with tempfile.TemporaryDirectory() as tmp:
             export_csv.export(self.conn, Path(tmp))
             self.assertEqual(read_rows(Path(tmp, "operators.csv")),
-                             [["id", "name", "mode"],
-                              ["0x043630", "Hyderabad Metro", "METRO"],
-                              ["0x050042", "Test Metro", "BUS"]])
+                             [["id", "name", "mode", "timezone", "fare_unit"],
+                              ["0x043630", "Hyderabad Metro", "METRO", "IST", "10"],
+                              ["0x050042", "Test Metro", "BUS", "UTC", "100"]])
             self.assertEqual(read_rows(Path(tmp, "stations.csv")),
-                             [["reader_id", "stop_name", "operator_id"],
-                              ["0x301???", "Nagole", "0x043630"],
-                              ["0x323???", "Raidurg", "0x043630"],
-                              ["0x123???", "Central Test", "0x050042"]])
+                             [["reader_id", "stop_name", "operator_id", "line_ids"],
+                              ["0x301???", "Nagole", "0x043630", ""],
+                              ["0x323???", "Raidurg", "0x043630", ""],
+                              ["0x123???", "Central Test", "0x050042", ""]])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
--- NCMC operator / station ID database  (schema version 4)
+-- NCMC operator / station ID database  (schema version 5)
 -- ---------------------------------------------------------------------------
 -- Hierarchy:
 --
@@ -19,18 +19,19 @@
 --                      e.g. 001140 (exact) or 126??? (any gate of station 126)
 --   lines.colour       6 hex digits RRGGBB (RGB), e.g. 0072BC; NULL = unknown
 --   operators.timezone 'IST' or 'UTC'
+--   operators.fare_unit units per rupee, 10 (ten paise) or 100 (one paisa)
 --
 -- When several patterns match a reader ID, the one with the fewest '?' wins
 -- (an exact ID overrides a mask).
 --
 -- The CSV files for Metrodroid are generated from these tables:
---   operators.csv   id,name,mode,timezone
+--   operators.csv   id,name,mode,timezone,fare_unit
 --   lines.csv       id,name,operator_id,colour           (colour as #RRGGBB)
 --   stations.csv    reader_id,stop_name,operator_id,line_ids
 --                   (line_ids = ids from lines.csv, separated by ';')
 -- The `comments` column is for maintainers only and is not exported.
 --
--- Upgrading a version-2 or version-3 database: python scripts/ncmc_db.py migrate
+-- Upgrading a version 2, 3 or 4 database: python scripts/ncmc_db.py migrate
 -- (or scripts/migrate_db.py).  Keep the "lines" section below in sync with
 -- LINES_SCHEMA in ncmc_common.py, and operators.timezone with TIMEZONE_SCHEMA.
 -- ---------------------------------------------------------------------------
@@ -46,7 +47,9 @@ CREATE TABLE operators (
                           'TICKET_MACHINE', 'POS', 'OTHER', 'TOLL_ROAD',
                           'MONORAIL', 'CABLECAR', 'PARKING', 'HSR')),
     timezone TEXT NOT NULL
-          CHECK (timezone IN ('IST', 'UTC'))
+          CHECK (timezone IN ('IST', 'UTC')),
+    fare_unit INTEGER NOT NULL DEFAULT 10
+          CHECK (fare_unit IN (10, 100))
 );
 
 CREATE TABLE stations (
@@ -141,4 +144,4 @@ FROM lines l
 JOIN operators o ON o.id = l.operator_id
 ORDER BY o.rowid, l.id;
 
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;

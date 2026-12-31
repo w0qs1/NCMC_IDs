@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Read a Metrodroid JSON dump of an NCMC card, look its operators and
-readers up in the database, and add anything new.
+"""Read an NCMC Reader app JSON export, look its operators and readers up in
+the database, and add anything new.
 
 Steps
-  1. Load the dump and keep ONLY an allowlist of fields (PII filter, below).
-  2. Show the transaction history with real date/time: the card's effective
-     date is the epoch and each transaction's minutesElapsed is added to it.
+  1. Load the export and keep ONLY an allowlist of fields (PII filter, below).
+  2. Show the transaction history with the date/time the app recorded.
   3. Look every operator and reader ID up in data/ncmc.db (wildcard patterns
      such as 323??? are honoured; the most specific match wins).
   4. For anything unknown, ask for an operator name, mode (BUS, METRO, ...)
@@ -18,8 +17,8 @@ An operator ID is the acquirer ID (1 byte) followed by the operator ID
 (2 bytes): acquirerId 0x0B + operatorId 0x177D -> 0x0B177D.
 
 Usage:
-  python scripts/ncmc_lookup.py dump.json
-  python scripts/ncmc_lookup.py dump.json --no-prompt    # report only, never writes
+  python scripts/ncmc_lookup.py export.json
+  python scripts/ncmc_lookup.py export.json --no-prompt    # report only, never writes
 
 Only operator IDs, reader IDs, modes, time zones, fare units and the names you type are written to
 the database.  Timestamps, amounts and balances are shown on screen but are
@@ -33,6 +32,7 @@ import json
 import sqlite3
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -43,35 +43,43 @@ from ncmc_common import (
     fmt_hex, fmt_time, get_operator, join_operator_id, link_station_line,
     lookup_station, normalize_colour, normalize_mode, normalize_pattern,
     normalize_timezone,
-    operator_lines, parse_effective_date, pattern_matches, specificity,
-    split_operator_id, station_lines, suggest_pattern, to_hex, transaction_time,
+    operator_lines, pattern_matches, specificity,
+    split_operator_id, station_lines, suggest_pattern, to_hex,
 )
 
 # ===========================================================================
 # 1. PII filter - ALLOWLIST
 # ---------------------------------------------------------------------------
-# Only the keys listed here are ever read from the dump.  Everything else
-# (card number, UID/serial, holder name, balance, raw dumps, ...) is ignored,
-# including fields this script has never heard of.  Add a key here only if it
-# is certain not to identify a person.
+# Only the keys listed here are ever read from the export.  Everything else
+# (PAN, card title, expiry date, balances, raw hex, ...) is ignored, including
+# fields this script has never heard of.  Add a key here only if it is certain
+# not to identify a person.
 # ===========================================================================
-APP_KEYS = {"effectiveDate", "transactions"}
-LOCATION_KEYS = {"acquirerId", "operatorId", "terminalId", "minutesElapsed"}
-TXN_EXTRA_KEYS = {"transactionSequence", "amountUnits", "statusCode", "rfu"}
-TXN_KEYS = LOCATION_KEYS | TXN_EXTRA_KEYS | {"entry"}
-# Deliberately NOT allowed: balanceUnits, and anything not listed above.
+CARD_KEYS = {"ticketHistory"}
+TXN_KEYS = {
+    "ticketType", "timestamp", "amount", "acquirerId", "operatorId", "terminalId",
+    "decodedOperatorName", "decodedStationName",   # the app's guesses, shown as hints
+}
+# Deliberately NOT allowed: balance, currentBalance, pan, rawHex, and anything
+# not listed above.
+TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M"
+# Operators that need a different suggested mask: {operator id: wildcard digits}.
+# Delhi Metro uses 4 characters for the station, so only the last 2 are masked.
+OPERATOR_WILDCARDS = {"041783": 2}
+# Values the app uses when it has no real name to offer.
+NO_HINT = {"", "unknown", "bus ticket"}
 
 
 @dataclass
 class Location:
     """Where/when something happened.  IDs are normalised uppercase hex.
 
-    ``terminal`` is the reader ID (Metrodroid's JSON calls it terminalId).
+    ``terminal`` is the reader ID (terminalId in the export).
     """
     acquirer: Optional[str]
     operator: Optional[str]
     terminal: Optional[str]
-    minutes: Optional[int]
+    when: Optional[datetime]
 
     @property
     def valid(self) -> bool:
@@ -89,19 +97,16 @@ class Location:
 class Txn:
     index: int
     location: Location
-    sequence: object = None
-    amount: object = None
-    status: object = None
-    rfu: object = None
-    entry: Optional[Location] = None
+    ticket_type: Optional[str] = None     # "Entry", "Exit" or "Ticket"
+    amount: object = None                 # as shown by the app (rupees)
+    operator_hint: Optional[str] = None
+    station_hint: Optional[str] = None
 
 
 @dataclass
 class SafeDump:
-    effective_raw: object
-    epoch: Optional[object]
     transactions: list = field(default_factory=list)
-    ignored_app_keys: list = field(default_factory=list)
+    ignored_card_keys: list = field(default_factory=list)
     ignored_txn_keys: list = field(default_factory=list)
 
 
@@ -110,66 +115,56 @@ def _scalar(value):
     return value if isinstance(value, (int, str, float)) and not isinstance(value, bool) else None
 
 
-def _location(raw: dict) -> Location:
-    return Location(
-        acquirer=to_hex(raw.get("acquirerId"), ACQUIRER_NIBBLES),
-        operator=to_hex(raw.get("operatorId"), OPERATOR_NIBBLES),
-        terminal=to_hex(raw.get("terminalId"), READER_NIBBLES),
-        minutes=_scalar(raw.get("minutesElapsed")),
-    )
+def _hint(value) -> Optional[str]:
+    if not isinstance(value, str) or value.strip().lower() in NO_HINT:
+        return None
+    return value.strip()
 
 
-def find_ncmc_application(data):
-    """Locate the NCMC application: Metrodroid stores it as ["ncmc", {...}]."""
-    if isinstance(data, list):
-        if len(data) == 2 and data[0] == "ncmc" and isinstance(data[1], dict):
-            return data[1]
-        for item in data:
-            found = find_ncmc_application(item)
-            if found is not None:
-                return found
-    elif isinstance(data, dict):
-        if isinstance(data.get("ncmc"), dict):
-            return data["ncmc"]
-        for value in data.values():
-            found = find_ncmc_application(value)
-            if found is not None:
-                return found
-    return None
+def _timestamp(value) -> Optional[datetime]:
+    try:
+        return datetime.strptime(value, TIMESTAMP_FORMAT)
+    except (TypeError, ValueError):
+        return None
 
 
-def sanitize(app: dict) -> SafeDump:
-    """Copy the allowlisted fields out of the NCMC application dict."""
-    ignored_app = set(app) - APP_KEYS
+def find_cards(data) -> list:
+    """The export is a list of cards (a single card object is also accepted)."""
+    items = data if isinstance(data, list) else [data]
+    return [c for c in items
+            if isinstance(c, dict) and isinstance(c.get("ticketHistory"), list)]
+
+
+def sanitize(cards: list) -> SafeDump:
+    """Copy the allowlisted fields out of every card's ticket history."""
+    ignored_card: set = set()
     ignored_txn: set = set()
-    transactions = []
+    transactions: list = []
 
-    raw_list = app.get("transactions")
-    for index, raw in enumerate(raw_list if isinstance(raw_list, list) else [], start=1):
-        if not isinstance(raw, dict):
-            continue
-        ignored_txn |= set(raw) - TXN_KEYS
-        entry = None
-        if isinstance(raw.get("entry"), dict):
-            ignored_txn |= set(raw["entry"]) - LOCATION_KEYS
-            entry = _location(raw["entry"])
-        transactions.append(Txn(
-            index=index,
-            location=_location(raw),
-            sequence=_scalar(raw.get("transactionSequence")),
-            amount=_scalar(raw.get("amountUnits")),
-            status=_scalar(raw.get("statusCode")),
-            rfu=_scalar(raw.get("rfu")),
-            entry=entry,
-        ))
+    for card in cards:
+        ignored_card |= set(card) - CARD_KEYS
+        for raw in card["ticketHistory"]:
+            if not isinstance(raw, dict):
+                continue
+            ignored_txn |= set(raw) - TXN_KEYS
+            transactions.append(Txn(
+                index=len(transactions) + 1,
+                location=Location(
+                    acquirer=to_hex(raw.get("acquirerId"), ACQUIRER_NIBBLES),
+                    operator=to_hex(raw.get("operatorId"), OPERATOR_NIBBLES),
+                    terminal=to_hex(raw.get("terminalId"), READER_NIBBLES),
+                    when=_timestamp(raw.get("timestamp")),
+                ),
+                ticket_type=_scalar(raw.get("ticketType")),
+                amount=_scalar(raw.get("amount")),
+                operator_hint=_hint(raw.get("decodedOperatorName")),
+                station_hint=_hint(raw.get("decodedStationName")),
+            ))
 
-    effective_raw = _scalar(app.get("effectiveDate"))
     return SafeDump(
-        effective_raw=effective_raw,
-        epoch=parse_effective_date(effective_raw),
         transactions=transactions,
-        ignored_app_keys=sorted(ignored_app),
-        ignored_txn_keys=sorted(ignored_txn - ignored_app),
+        ignored_card_keys=sorted(ignored_card),
+        ignored_txn_keys=sorted(ignored_txn),
     )
 
 
@@ -209,27 +204,16 @@ def print_history(conn, dump: SafeDump, title: str = "NCMC TRANSACTION HISTORY")
     print("\n" + "=" * 72)
     print(title)
     print("=" * 72)
-    if dump.epoch is None:
-        print(f"Effective date: {dump.effective_raw!r} (missing or unreadable) - times unavailable")
-    else:
-        print(f"Effective date (epoch for minute counts): {dump.epoch:%Y-%m-%d}")
     print(f"Transactions: {len(dump.transactions)}")
 
     for txn in dump.transactions:
         loc = txn.location
-        when = fmt_time(transaction_time(dump.epoch, loc.minutes))
         operator, station = describe(conn, loc)
-        print(f"\n#{txn.index:<3} {when}   {operator} / {station}")
+        print(f"\n#{txn.index:<3} {fmt_time(loc.when)}   {operator} / {station}")
         print(f"      reader {fmt_hex(loc.terminal)}{matched_pattern_note(conn, loc)}"
               f"   (operator {fmt_hex(loc.operator_id)})")
-        if txn.entry is not None:
-            e_when = fmt_time(transaction_time(dump.epoch, txn.entry.minutes))
-            e_operator, e_station = describe(conn, txn.entry)
-            print(f"      entry:   {e_when}   {e_operator} / {e_station}"
-                  f"   (reader {fmt_hex(txn.entry.terminal)})")
         extras = [f"{label} {value}" for label, value in (
-            ("seq", txn.sequence), ("amount", txn.amount),
-            ("status", txn.status), ("rfu", txn.rfu)) if value is not None]
+            ("type", txn.ticket_type), ("amount", txn.amount)) if value is not None]
         if extras:
             print("      " + " | ".join(extras))
 
@@ -249,8 +233,10 @@ class Prompter:
 @dataclass
 class Seen:
     txn_index: int
-    role: str                 # "transaction" or "entry"
+    role: str                 # ticket type: "Entry", "Exit", "Ticket"
     when: str
+    operator_hint: Optional[str] = None
+    station_hint: Optional[str] = None
 
 
 @dataclass
@@ -260,7 +246,7 @@ class Report:
     new_lines: list = field(default_factory=list)        # (operator name, line name, colour)
     named_stations: list = field(default_factory=list)   # (operator name, pattern, name)
     unresolved: list = field(default_factory=list)       # (operator id, reader, reason)
-    invalid: list = field(default_factory=list)          # (txn index, role, Location)
+    invalid: list = field(default_factory=list)          # (txn index, ticket type, Location)
 
     @property
     def changed(self) -> bool:
@@ -274,15 +260,13 @@ def collect_locations(dump: SafeDump):
     seen: dict = {}
     invalid = []
     for txn in dump.transactions:
-        for role, loc in (("transaction", txn.location), ("entry", txn.entry)):
-            if loc is None:
-                continue
-            if not loc.valid:
-                invalid.append((txn.index, role, loc))
-                continue
-            when = fmt_time(transaction_time(dump.epoch, loc.minutes))
-            seen.setdefault((loc.operator_id, loc.terminal), []).append(
-                Seen(txn.index, role, when))
+        loc = txn.location
+        role = txn.ticket_type or "transaction"
+        if not loc.valid:
+            invalid.append((txn.index, role, loc))
+            continue
+        seen.setdefault((loc.operator_id, loc.terminal), []).append(Seen(
+            txn.index, role, fmt_time(loc.when), txn.operator_hint, txn.station_hint))
     return seen, invalid
 
 
@@ -291,6 +275,14 @@ def context(occurrences: list) -> str:
     if len(occurrences) > 3:
         parts.append(f"+{len(occurrences) - 3} more")
     return "; ".join(parts)
+
+
+def print_hint(occurrences: list, attribute: str) -> None:
+    """Show the app's own name(s) for this ID.  A hint only, never a default."""
+    names = dict.fromkeys(getattr(o, attribute) for o in occurrences)
+    names.pop(None, None)
+    if names:
+        print(f"  app calls it: {', '.join(names)} (unverified)")
 
 
 def ask_mode(prompter) -> str:
@@ -326,6 +318,7 @@ def ask_operator(conn, prompter, operator_id, occurrences) -> Optional[tuple]:
     print(f"\nUnknown operator: {fmt_hex(operator_id)} "
           f"(acquirer 0x{acquirer}, operator 0x{operator})")
     print(f"  seen in: {context(occurrences)}")
+    print_hint(occurrences, "operator_hint")
     name = prompter.ask("  Operator name (Enter to skip): ")
     if not name:
         return None
@@ -345,7 +338,8 @@ def ask_operator(conn, prompter, operator_id, occurrences) -> Optional[tuple]:
 def ask_pattern(conn, prompter, operator_id, reader,
                 ignore_id: Optional[int] = None) -> str:
     """Prompt for the reader-ID pattern to store (must match ``reader``)."""
-    suggestion = suggest_pattern(reader)
+    suggestion = (suggest_pattern(reader, OPERATOR_WILDCARDS[operator_id])
+                  if operator_id in OPERATOR_WILDCARDS else suggest_pattern(reader))
     while True:
         answer = prompter.ask(
             f"  Reader ID pattern [{fmt_hex(suggestion)}]  "
@@ -452,6 +446,7 @@ def discover(conn, dump: SafeDump, prompter: Optional[Prompter]) -> Report:
             print(f"\n{op_row['name']}: reader {fmt_hex(reader)} is in the database "
                   f"as 0x{station['reader_id']} but has no name.")
             print(f"  seen in: {context(occurrences)}")
+            print_hint(occurrences, "station_hint")
             name = prompter.ask("  Stop name (Enter to skip): ")
             if not name:
                 report.unresolved.append((operator_id, reader, "name skipped"))
@@ -476,6 +471,7 @@ def discover(conn, dump: SafeDump, prompter: Optional[Prompter]) -> Report:
 
         print(f"\n{op_row['name']}: new reader {fmt_hex(reader)}")
         print(f"  seen in: {context(occurrences)}")
+        print_hint(occurrences, "station_hint")
         name = prompter.ask("  Stop name (Enter to skip): ")
         if not name:
             report.unresolved.append((operator_id, reader, "name skipped"))
@@ -519,7 +515,7 @@ def print_summary(report: Report, prompted: bool) -> None:
 
 
 def print_ignored(dump: SafeDump) -> None:
-    ignored = dump.ignored_app_keys + dump.ignored_txn_keys
+    ignored = dump.ignored_card_keys + dump.ignored_txn_keys
     if ignored:
         print("Ignored (not on the allowlist, never displayed or stored): "
               + ", ".join(ignored))
@@ -553,7 +549,7 @@ def run(conn, dump: SafeDump, interactive: bool, prompter: Optional[Prompter] = 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("dump", help="Metrodroid JSON export")
+    parser.add_argument("dump", help="NCMC Reader app JSON export")
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--no-prompt", action="store_true",
                         help="only report; never ask questions or write to the database")
@@ -570,12 +566,12 @@ def main(argv=None) -> int:
         print(f"[!] Invalid JSON: {error}", file=sys.stderr)
         return 1
 
-    app = find_ncmc_application(data)
-    if app is None:
-        print("[!] No NCMC application found in this dump.", file=sys.stderr)
+    cards = find_cards(data)
+    if not cards:
+        print("[!] No card with a ticketHistory found in this export.", file=sys.stderr)
         return 1
-    dump = sanitize(app)
-    del data, app                       # nothing else from the file is used
+    dump = sanitize(cards)
+    del data, cards                     # nothing else from the file is used
     print_ignored(dump)
 
     interactive = not args.no_prompt and sys.stdin.isatty()

@@ -4,7 +4,7 @@ A community-maintained repository containing decoded operator IDs and station ID
 
 The database is built by reading identifiers from NCMC cards and manually mapping them to transit operators, stations, and terminal locations.
 
-The source of truth is a SQLite database (`data/ncmc.db`). The three CSV files that Metrodroid consumes (`operators.csv`, `lines.csv` and `stations.csv`) are **generated** from it.
+The source of truth is a SQLite database (`data/ncmc.db`). The three CSV files (`operators.csv`, `lines.csv` and `stations.csv`) that apps consume are **generated** from it.
 
 > **Only open stations and lines belong here.** Stations and lines that are under construction, planned or not yet open to the public must not be added. See [Only Open Stations and Lines](#only-open-stations-and-lines).
 
@@ -58,14 +58,15 @@ This repository is an independent, community-driven effort and does not represen
 │   └── schema.sql           # table definitions (documented)
 ├── scripts/
 │   ├── ncmc_db.py           # manage the database (add / edit / list / find / check)
-│   ├── ncmc_lookup.py       # process a Metrodroid JSON dump and add new IDs
-│   ├── export_csv.py        # database -> the three CSV files for Metrodroid
+│   ├── ncmc_lookup.py       # process an NCMC Reader export and add new IDs
+│   ├── export_csv.py        # database -> the three CSV files
 │   ├── migrate_db.py        # upgrade an older (version 2, 3 or 4) database to the current version
 │   └── ncmc_common.py       # shared helpers
 ├── export/                  # GENERATED - do not edit by hand
 │   ├── operators.csv        # id,name,mode,timezone,fare_unit
 │   ├── lines.csv            # id,name,operator_id,colour
 │   └── stations.csv         # reader_id,stop_name,operator_id,line_ids
+├── EXTRAPOLATING.md         # guide to estimating station IDs
 └── tests/
 ```
 
@@ -97,7 +98,7 @@ fare_unit 10 or 100               │                       comments     (mainta
 - Stop **names are not unique**: a station may legitimately appear under several IDs (for example Ameerpet on the Hyderabad Metro, which has one reader ID per line).
 - **`lines`** holds each operator's lines. A line has a `name` (unique within its operator, ignoring case) and an optional `colour`: an **RGB hex value** written as six uppercase hex digits without `#` in the database (`0072BC`) and as `#RRGGBB` in the CSV (`#0072BC`). A `NULL` colour means unknown.
 - **`station_lines`** links stations to lines. A station on one line has one link; a station on several lines (an **interchange**) has one link per line. The database refuses to link a station to a line of a different operator.
-- A `NULL` reader ID means the station is known but its ID has not been decoded. An empty `stop_name` means the ID has been seen but not yet named. Neither can be used by Metrodroid, so they are kept in the database but left out of the export.
+- A `NULL` reader ID means the station is known but its ID has not been decoded. An empty `stop_name` means the ID has been seen but not yet named. Neither is usable by an app, so they are kept in the database but left out of the export.
 - The read-only views `v_stations` (with a `lines` column such as `Blue Line #0072BC, Green Line #00A651`) and `v_lines` join the tables for easy browsing.
 
 Schema version 5 adds `operators.fare_unit`. To upgrade a version 2, 3 or 4 database in place, run the following commands.
@@ -166,7 +167,7 @@ When in doubt, leave it out: a missing entry can be added the day it opens, whil
 
 Requires Python 3.9+ and nothing else (the `sqlite3` module ships with Python).
 
-### Add IDs from a Metrodroid dump
+### Add IDs from an NCMC Reader export
 
 ```bash
 python scripts/ncmc_lookup.py my_card.json
@@ -175,10 +176,10 @@ python scripts/export_csv.py
 
 `ncmc_lookup.py`:
 
-1. **Filters personal data.** Only an allowlist of fields is read: the effective date and, per transaction, the acquirer/operator/reader IDs, minutes elapsed, sequence, amount, status and RFU. The card number, serial/UID, holder name, balance and any unrecognised field are ignored. Their names (never values) are listed so you can see what was dropped. The allowlist is at the top of the script.
-2. **Shows the history with real times.** The card's effective date is the epoch and each transaction's `minutesElapsed` is added to it, giving a date and time to the minute.
-3. **Looks everything up** in the database, honouring wildcard patterns. The acquirer and operator IDs from the dump are joined into the 6-digit operator `id`.
-4. **Prompts for anything new.** For a new operator: its name, then its **mode**, chosen from a numbered menu of the 13 modes (a number or a name; there is no default), its **time zone** (`IST` or `UTC`, from a numbered menu; see [Operator Time Zone](#operator-time-zone)), then its **fare unit** (10 by default). For a new station: its name, the reader ID pattern (with a suggested mask), the **line(s)** it is on (comma-separated for an interchange) and optional comments. A line name that does not exist yet is created after asking for its RGB hex colour (re-asked until valid; Enter for none). Pressing Enter on a name skips that item.
+1. **Filters personal data.** Only an allowlist of fields is read, per transaction: the ticket type, timestamp, amount, acquirer/operator/reader IDs and the app's decoded operator and station names. The card number (PAN), card title, expiry date, balances, raw hex and any unrecognised field are ignored. Their names (never values) are listed so you can see what was dropped. The allowlist is at the top of the script.
+2. **Shows the history.** Each transaction is listed with the date and time recorded in the export.
+3. **Looks everything up** in the database, honouring wildcard patterns. The acquirer and operator IDs from the export are joined into the 6-digit operator `id`.
+4. **Prompts for anything new.** The app's decoded name is shown as an unverified hint; you still type the name yourself. For a new operator: its name, then its **mode**, chosen from a numbered menu of the 13 modes (a number or a name; there is no default), its **time zone** (`IST` or `UTC`, from a numbered menu; see [Operator Time Zone](#operator-time-zone)), then its **fare unit** (10 by default). For a new station: its name, the reader ID pattern (with a suggested mask), the **line(s)** it is on (comma-separated for an interchange) and optional comments. A line name that does not exist yet is created after asking for its RGB hex colour (re-asked until valid; Enter for none). Pressing Enter on a name skips that item.
 5. **Asks before saving.** Nothing is written until you confirm, and Ctrl-C leaves the database untouched.
 
 Only operator IDs, reader IDs, modes, time zones, fare units, line colours and the names you type are stored. Timestamps, amounts and balances are shown on screen but never written to the database. Use `--no-prompt` for a read-only report.
@@ -219,7 +220,7 @@ A line is given by name (case-insensitive; part of a name works if it is unambig
 
 An operator can be given as its 6-digit ID or as part of its name. Quote `?` patterns if your shell expands wildcards (for example `'0x001???'`). The database can also be edited directly in any SQLite tool such as DB Browser for SQLite; the constraints in `schema.sql` still apply.
 
-### Export CSVs for Metrodroid
+### Export CSVs
 
 ```bash
 python scripts/export_csv.py             # writes export/operators.csv, lines.csv and stations.csv
@@ -241,6 +242,8 @@ python -m unittest discover -s tests -v
 ```
 
 ## Contributing
+
+**The quickest way to contribute is straight from the app.** When you come across a new or wrong ID, submit it from the app as a GitHub issue, while you still remember which station you tapped at. Every reading helps, even a single station.
 
 You do not need to run the scripts or edit the database to help. If you have spotted a missing operator, line or station, or a wrong mapping, **open an issue** and a maintainer can apply it. Each issue form asks for exactly the details needed, so it is the quickest way to report data.
 
@@ -273,17 +276,29 @@ Copy only the operator ID and reader IDs into the issue, together with the stati
 
 ### What to Leave Out of an Issue
 
-- **Never attach or paste a Metrodroid JSON dump or a card screenshot.** They contain personal data such as the card number, serial/UID, holder name and balance. Share only the IDs requested by the form.
+- **Never attach or paste an NCMC Reader export or a card screenshot.** They contain personal data such as the card number, balance and expiry/effective data=e. Share only the IDs requested by the form.
 - **Do not report stations or lines that are not open yet**, including their expected names, colours or reader IDs (see [Only Open Stations and Lines](#only-open-stations-and-lines)).
 - **Do not invent reader IDs.** If a station's ID is unknown, leave the field empty; if it is estimated, say so in the notes.
 
 ### Prefer to Send a Pull Request?
 
-Pull requests are welcome too. Follow the [Contribution Guidelines](#contribution-guidelines) below and include both the updated `data/ncmc.db` and the regenerated `export/` files.
+Pull requests are welcome too. Follow the [Contribution Guidelines](#contribution-guidelines) and complete the [Pull Request Checklist](#pull-request-checklist).
+
+## Extrapolating Station IDs
+
+Many operators number their stations in a predictable way, so two recorded IDs can reveal those of the stations in between. See **[Extrapolating Station IDs](EXTRAPOLATING.md)** for the method and the patterns observed so far. Submit only the IDs you are confident in, and mark them as estimates.
 
 ## Contribution Guidelines
 
-Contributions should include both the updated `data/ncmc.db` and the regenerated `export/` files. The CSV diff is what reviewers read, since a SQLite file cannot be diffed as text.
+### Pull Request Checklist
+
+Before raising a pull request, make sure that you have:
+
+- [ ] Updated `data/ncmc.db`.
+- [ ] Run `python scripts/export_csv.py` and included the regenerated `export/*.csv` files.
+- [ ] Updated the [Coverage](#coverage) section of this README to match the data, including the station counts, percentages and "as of" date.
+
+The CSV diff is what reviewers read, since a SQLite file cannot be diffed as text.
 
 ### Adding an Operator
 
@@ -441,7 +456,7 @@ Example:
 0x320???
 ```
 
-The reader ID is treated as one complete 24-bit identifier. Its internal structure is operator-specific and must not automatically be interpreted as separate Acquirer ID, Operator ID, and terminal components. (This is different from the operator `id`, which is simply the acquirer ID and operator ID joined together.) Metrodroid's JSON calls this field `terminalId`.
+The reader ID is treated as one complete 24-bit identifier. Its internal structure is operator-specific and must not automatically be interpreted as separate Acquirer ID, Operator ID, and terminal components. (This is different from the operator `id`, which is simply the acquirer ID and operator ID joined together.) In NCMC Reader exports, this field is called `terminalId`.
 
 For example, the following reader ID patterns are associated with Hyderabad Metro stations:
 0x320???,Madhapur,
@@ -510,7 +525,7 @@ If several patterns of the same operator match one reader ID, the **most specifi
 
 #### How the tools suggest masks
 
-When `ncmc_lookup.py` meets a reader ID it does not know, it proposes to keep the first three hex digits and mask the last three (`0x323149` becomes `0x323???`). This is only a suggestion based on the common layout where the leading digits identify the station and the trailing digits identify the gate. Accept it, type `exact` to store the complete ID, or enter your own pattern (for example `0x32????`). The pattern must match the ID that was actually observed.
+When `ncmc_lookup.py` meets a reader ID it does not know, it proposes to keep the first three hex digits and mask the last three (`0x323149` becomes `0x323???`). For Delhi Metro it keeps the first four and masks the last two (`0x10B147` becomes `0x10B1??`). These are only suggestions, based on the common layout where the leading digits identify the station and the trailing digits identify the gate. Accept it, type `exact` to store the complete ID, or enter your own pattern (for example `0x32????`). The pattern must match the ID that was actually observed.
 
 The use of a wildcard must be documented when the exact terminal or AFC gate identifier is unknown.
 
@@ -541,7 +556,7 @@ reader_id,stop_name,comments
 0x010140,New Station,? ID estimated using station sequence
 ```
 
-Estimates should be updated or corrected when new card data becomes available.
+Estimates should be updated or corrected when new card data becomes available. See [Extrapolating Station IDs](EXTRAPOLATING.md) for how to work them out.
 
 #### Station Sequence and Pattern-Based Estimates
 
@@ -665,5 +680,5 @@ When correcting a wildcard mapping, explain why the previous pattern was incorre
 - Keep filenames short and recognizable.
 - Preserve existing data during updates.
 - Edit the database, never the generated CSVs.
-- Never commit Metrodroid JSON dumps: they contain personal data (`*.json` is git-ignored).
+- Never commit NCMC Reader exports: they contain personal data (`*.json` is git-ignored).
 - Submit corrections when new card data disproves an existing mapping.
